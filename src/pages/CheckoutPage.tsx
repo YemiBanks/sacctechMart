@@ -148,11 +148,21 @@ export function CheckoutPage() {
       attemptKey,
     });
 
-    if (initialized.checkoutUrl.startsWith('/')) {
+    if (initialized.checkoutUrl.startsWith('/') && !initialized.checkoutUrl.startsWith('//')) {
       navigate(initialized.checkoutUrl);
-    } else {
-      window.location.assign(initialized.checkoutUrl);
+      return;
     }
+
+    const parsed = new URL(initialized.checkoutUrl);
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'checkout.paystack.com' || parsed.hostname.endsWith('.paystack.com'))
+    ) {
+      window.location.assign(parsed.toString());
+      return;
+    }
+
+    throw new Error('Payment provider returned an untrusted checkout URL.');
   };
 
   const handlePlaceOrder = async () => {
@@ -641,6 +651,7 @@ export function CheckoutPage() {
                     onChange={(e) => setShippingCountry(e.target.value)}
                     required
                   >
+                    <option value="Nigeria">Nigeria</option>
                     <option value="United States">United States</option>
                     <option value="Canada">Canada</option>
                     <option value="United Kingdom">United Kingdom</option>

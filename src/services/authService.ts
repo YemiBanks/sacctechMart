@@ -350,6 +350,9 @@ export async function updateUserProfile(
 
   const cleanPhone = payload.phone.trim();
   const cleanAvatar = payload.avatarUrl.trim();
+  if (cleanAvatar && !/^https?:\/\/.+/i.test(cleanAvatar)) {
+    throw new Error('Avatar URL must start with http:// or https://.');
+  }
 
   const { data, error } = await supabase
     .from('profiles')

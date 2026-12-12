@@ -8,7 +8,7 @@ export function getActivePaymentCurrency(): string {
   return (
     process.env.PAYSTACK_CURRENCY?.trim() ||
     process.env.PAYMENT_CURRENCY?.trim() ||
-    'USD'
+    'NGN'
   ).toUpperCase();
 }
 

@@ -46,18 +46,106 @@ import {
   updateAdminReviewVisibility,
 } from './admin/adminService';
 
+const VALID_HOST_REGEX = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+
 function resolveAppOrigin(req: Request): string {
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall through to validated request headers
+    }
+  }
+
   const protoHeader = req.headers['x-forwarded-proto'];
-  const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
-  const proto = Array.isArray(protoHeader)
+  const rawProto = Array.isArray(protoHeader)
     ? protoHeader[0]
     : protoHeader?.split(',')[0]?.trim() || req.protocol || 'http';
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || 'localhost:3000';
-  return `${proto}://${host}`;
+  const proto = rawProto === 'https' ? 'https' : 'http';
+
+  const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+  const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || '')
+    .split(',')[0]
+    .trim();
+
+  if (rawHost && VALID_HOST_REGEX.test(rawHost) && !rawHost.includes('..')) {
+    return `${proto}://${rawHost}`;
+  }
+
+  const vercelUrl = process.env.VERCEL_URL?.trim();
+  if (vercelUrl && VALID_HOST_REGEX.test(vercelUrl)) {
+    return `https://${vercelUrl}`;
+  }
+
+  return 'http://localhost:3000';
+}
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+const MAX_RATE_LIMIT_BUCKETS = 5000;
+
+function createRateLimiter(options: {
+  name: string;
+  windowMs: number;
+  maxRequests: number;
+}) {
+  const buckets = new Map<string, RateLimitBucket>();
+
+  return (req: Request, res: Response, next: () => void) => {
+    const now = Date.now();
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 128);
+    const key = `${options.name}:${ip}`;
+
+    if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+      for (const [k, b] of buckets.entries()) {
+        if (b.resetAt <= now) {
+          buckets.delete(k);
+        }
+      }
+      if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+        buckets.clear();
+      }
+    }
+
+    const current = buckets.get(key);
+    if (!current || current.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+
+    if (current.count >= options.maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: 'Too many requests. Please wait a moment and try again.',
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+
+    current.count += 1;
+    next();
+  };
 }
 
 function handleApiError(res: Response, err: unknown, fallbackMessage: string) {
   if (err instanceof AdminApiError) {
+    if (err.httpStatus >= 500) {
+      console.error(`[AdminApiError:${err.code}]`, err.message);
+      res.status(err.httpStatus).json({
+        error: fallbackMessage,
+        code: err.code,
+      });
+      return;
+    }
     res.status(err.httpStatus).json({
       error: err.message,
       code: err.code,
@@ -66,6 +154,14 @@ function handleApiError(res: Response, err: unknown, fallbackMessage: string) {
   }
 
   if (err instanceof PaymentVerificationError) {
+    if (err.httpStatus >= 500) {
+      console.error(`[PaymentVerificationError:${err.code}]`, err.message);
+      res.status(err.httpStatus).json({
+        error: fallbackMessage,
+        code: err.code,
+      });
+      return;
+    }
     res.status(err.httpStatus).json({
       error: err.message,
       code: err.code,
@@ -73,7 +169,7 @@ function handleApiError(res: Response, err: unknown, fallbackMessage: string) {
     return;
   }
 
-  const rawMessage = err instanceof Error ? err.message : fallbackMessage;
+  const rawMessage = err instanceof Error ? err.message : '';
   if (rawMessage.startsWith('INVALID_REFERENCE:')) {
     res.status(404).json({
       error: rawMessage.replace('INVALID_REFERENCE:', '').trim(),
@@ -94,16 +190,54 @@ function handleApiError(res: Response, err: unknown, fallbackMessage: string) {
     return;
   }
 
-  res.status(500).json({ error: rawMessage || fallbackMessage, code: 'INTERNAL_ERROR' });
+  console.error('[UnhandledApiError]', err);
+  res.status(500).json({ error: fallbackMessage, code: 'INTERNAL_ERROR' });
 }
 
 export function createApiApp(): Express {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  const contactLimiter = createRateLimiter({ name: 'contact', windowMs: 60_000, maxRequests: 5 });
+  const paymentMutationLimiter = createRateLimiter({
+    name: 'payment-mutation',
+    windowMs: 60_000,
+    maxRequests: 30,
+  });
+  const orderReadLimiter = createRateLimiter({
+    name: 'order-read',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const adminLimiter = createRateLimiter({ name: 'admin', windowMs: 60_000, maxRequests: 120 });
+  const webhookLimiter = createRateLimiter({
+    name: 'webhook',
+    windowMs: 60_000,
+    maxRequests: 120,
+  });
+
+  // Baseline security headers on all responses
+  app.use((req: Request, res: Response, next: () => void) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (
+      req.path.startsWith('/api/admin') ||
+      req.path.startsWith('/api/orders') ||
+      req.path.startsWith('/api/payments')
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
 
   // 1. Raw body webhook route MUST be registered before express.json() so Paystack HMAC-SHA512 signature verification passes.
   app.post(
     '/api/payments/webhook/paystack',
-    express.raw({ type: 'application/json' }),
+    webhookLimiter,
+    express.raw({ type: 'application/json', limit: '256kb' }),
     async (req: Request, res: Response) => {
       try {
         const paystackProvider = getProviderByName('paystack');
@@ -146,8 +280,8 @@ export function createApiApp(): Express {
           orderStatus: applied.order.status,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Invalid Paystack webhook signature.';
-        res.status(400).json({ error: msg });
+        console.error('[PaystackWebhookError]', err);
+        res.status(400).json({ error: 'Invalid Paystack webhook request.' });
       }
     },
   );
@@ -167,7 +301,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/orders', async (req: Request, res: Response) => {
+  app.post('/api/orders', paymentMutationLimiter, async (req: Request, res: Response) => {
     try {
       if (isSupabaseServerConfigured()) {
         res.status(400).json({
@@ -191,7 +325,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.get('/api/orders', async (req: Request, res: Response) => {
+  app.get('/api/orders', orderReadLimiter, async (req: Request, res: Response) => {
     try {
       if (isSupabaseServerConfigured()) {
         res.status(400).json({
@@ -212,7 +346,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.get('/api/orders/:orderId', async (req: Request, res: Response) => {
+  app.get('/api/orders/:orderId', orderReadLimiter, async (req: Request, res: Response) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const order = await fetchAuthorizedOrder(req.params.orderId, caller);
@@ -223,7 +357,7 @@ export function createApiApp(): Express {
   });
 
   // 5. Initialize payment session for an existing pending order
-  app.post('/api/payments/initialize', async (req: Request, res: Response) => {
+  app.post('/api/payments/initialize', paymentMutationLimiter, async (req: Request, res: Response) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
@@ -323,7 +457,7 @@ export function createApiApp(): Express {
   });
 
   // 6. Server-side payment verification (never trusts client payment status claims)
-  app.post('/api/payments/verify', async (req: Request, res: Response) => {
+  app.post('/api/payments/verify', paymentMutationLimiter, async (req: Request, res: Response) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
@@ -385,9 +519,18 @@ export function createApiApp(): Express {
     }
   });
 
-  // 7. Hosted Sandbox Gateway endpoints (for test mode when Paystack keys aren't active)
-  app.get('/api/payments/sandbox/session', async (req: Request, res: Response) => {
+  // 7. Hosted Sandbox Gateway endpoints (strictly disabled whenever Paystack or live mode is active)
+  app.get('/api/payments/sandbox/session', orderReadLimiter, async (req: Request, res: Response) => {
     try {
+      const cfg = getPaymentPublicConfig();
+      if (cfg.provider !== 'sandbox' || cfg.mode === 'live') {
+        throw new PaymentVerificationError(
+          'SANDBOX_DISABLED',
+          'Sandbox payment endpoints are disabled while Paystack is active.',
+          403,
+        );
+      }
+
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.query.orderId === 'string' ? req.query.orderId.trim() : '';
       const reference =
@@ -426,8 +569,17 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/payments/sandbox/complete', async (req: Request, res: Response) => {
+  app.post('/api/payments/sandbox/complete', paymentMutationLimiter, async (req: Request, res: Response) => {
     try {
+      const cfg = getPaymentPublicConfig();
+      if (cfg.provider !== 'sandbox' || cfg.mode === 'live') {
+        throw new PaymentVerificationError(
+          'SANDBOX_DISABLED',
+          'Sandbox payment endpoints are disabled while Paystack is active.',
+          403,
+        );
+      }
+
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
       const reference = typeof req.body?.reference === 'string' ? req.body.reference.trim() : '';
@@ -473,7 +625,7 @@ export function createApiApp(): Express {
   });
 
   // 7b. Public Contact Us message submission (never exposes others' messages)
-  app.post('/api/contact', async (req: Request, res: Response) => {
+  app.post('/api/contact', contactLimiter, async (req: Request, res: Response) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const result = await submitPublicContactMessage({
@@ -490,6 +642,8 @@ export function createApiApp(): Express {
   });
 
   // 7c. Admin Dashboard APIs (Every route verifies Supabase JWT + profiles.role === 'admin')
+  app.use('/api/admin', adminLimiter);
+
   app.get('/api/admin/overview', async (req: Request, res: Response) => {
     try {
       await requireAdminCaller(req.headers);
@@ -696,9 +850,9 @@ export function createApiApp(): Express {
     });
   });
 
-  app.use('/api', (req: Request, res: Response) => {
+  app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({
-      error: `API route not found: ${req.method} ${req.originalUrl}`,
+      error: 'API route not found.',
       code: 'ROUTE_NOT_FOUND',
     });
   });

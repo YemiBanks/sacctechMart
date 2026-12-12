@@ -1,14 +1,14 @@
 export function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat('en-NG', {
     style: 'currency',
-    currency: 'USD',
+    currency: 'NGN',
   }).format(cents / 100);
 }
 
 export const formatCurrencyCents = formatCurrency;
 
 export function formatShortDate(isoDate: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat('en-NG', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',

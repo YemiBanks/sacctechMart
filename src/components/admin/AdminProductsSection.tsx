@@ -703,7 +703,7 @@ export function AdminProductsSection() {
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <Input
-                  label="Selling Price (USD)"
+                  label="Selling Price (NGN)"
                   type="number"
                   step="0.01"
                   min="0"

@@ -221,9 +221,9 @@ export function ProfilePage() {
           <Card padding="md">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-surface-muted text-ink overflow-hidden">
-                {profile?.avatar_url ? (
+                {profile?.avatar_url && /^https?:\/\//i.test(profile.avatar_url.trim()) ? (
                   <img
-                    src={profile.avatar_url}
+                    src={profile.avatar_url.trim()}
                     alt={`${firstName || 'Customer'} avatar`}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"

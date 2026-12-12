@@ -401,7 +401,7 @@ export function CartPage() {
                         <span className="font-mono font-semibold tabular-nums text-ink">
                           {formatCurrency(remainingForFreeDeliveryCents)}
                         </span>{' '}
-                        more for free standard delivery (orders $150+).
+                        more for free standard delivery (orders ₦150+).
                       </>
                     )}
                   </p>

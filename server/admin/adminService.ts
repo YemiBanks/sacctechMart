@@ -69,6 +69,17 @@ function isMissingColumnOrRelationError(
   );
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function assertUuid(value: unknown, label = 'Record ID'): string {
+  const clean = typeof value === 'string' ? value.trim() : '';
+  if (!UUID_REGEX.test(clean)) {
+    throw new AdminApiError('INVALID_INPUT', `${label} is invalid.`, 400);
+  }
+  return clean;
+}
+
 export function isValidSlug(slug: string): boolean {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug);
 }
@@ -100,7 +111,7 @@ function normalizeImages(
 ): AdminProductImageInput[] {
   if (!Array.isArray(images)) return [];
   const cleaned: AdminProductImageInput[] = [];
-  for (let i = 0; i < images.length; i += 1) {
+  for (let i = 0; i < Math.min(images.length, 10); i += 1) {
     const item = images[i];
     if (!item || typeof item !== 'object') continue;
     const rawUrl = typeof (item as { url?: unknown }).url === 'string' ? (item as { url: string }).url.trim() : '';
@@ -359,9 +370,7 @@ export async function updateAdminCategory(
   },
 ): Promise<AdminCategoryRecord> {
   const admin = requireAdminSupabase();
-  if (!categoryId) {
-    throw new AdminApiError('INVALID_INPUT', 'Category ID is required.', 400);
-  }
+  const validCategoryId = assertUuid(categoryId, 'Category ID');
 
   const patch: Record<string, unknown> = {};
 
@@ -408,7 +417,7 @@ export async function updateAdminCategory(
   const { data, error } = await admin
     .from('categories')
     .update(patch as never)
-    .eq('id', categoryId)
+    .eq('id', validCategoryId)
     .select('*')
     .maybeSingle();
 
@@ -433,7 +442,7 @@ export async function updateAdminCategory(
   const { count } = await admin
     .from('products')
     .select('id', { count: 'exact', head: true })
-    .eq('category_id', categoryId);
+    .eq('category_id', validCategoryId);
 
   return {
     id: data.id,
@@ -450,17 +459,16 @@ export async function updateAdminCategory(
 
 export async function deleteAdminCategory(categoryId: string): Promise<void> {
   const admin = requireAdminSupabase();
-  if (!categoryId) {
-    throw new AdminApiError('INVALID_INPUT', 'Category ID is required.', 400);
-  }
+  const validCategoryId = assertUuid(categoryId, 'Category ID');
 
   const { count, error: countErr } = await admin
     .from('products')
     .select('id', { count: 'exact', head: true })
-    .eq('category_id', categoryId);
+    .eq('category_id', validCategoryId);
 
   if (countErr) {
-    throw new AdminApiError('CATEGORY_CHECK_FAILED', countErr.message, 500);
+    console.error('[deleteAdminCategory:count]', countErr.message);
+    throw new AdminApiError('CATEGORY_CHECK_FAILED', 'Unable to verify category usage.', 500);
   }
 
   if ((count ?? 0) > 0) {
@@ -474,7 +482,7 @@ export async function deleteAdminCategory(categoryId: string): Promise<void> {
   const { data, error } = await admin
     .from('categories')
     .delete()
-    .eq('id', categoryId)
+    .eq('id', validCategoryId)
     .select('id')
     .maybeSingle();
 
@@ -626,10 +634,7 @@ export async function createAdminProduct(input: {
     throw new AdminApiError('INVALID_INPUT', 'SKU must be between 2 and 64 characters.', 400);
   }
 
-  const categoryId = typeof input.categoryId === 'string' ? input.categoryId.trim() : '';
-  if (!categoryId) {
-    throw new AdminApiError('INVALID_INPUT', 'A valid product category is required.', 400);
-  }
+  const categoryId = assertUuid(input.categoryId, 'Category ID');
 
   const priceCents = Number(input.priceCents);
   if (!Number.isFinite(priceCents) || priceCents < 0) {
@@ -660,7 +665,8 @@ export async function createAdminProduct(input: {
     );
   }
 
-  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  const description =
+    typeof input.description === 'string' ? input.description.trim().slice(0, 10_000) : '';
   const images = normalizeImages(input.images, name);
 
   const { data: created, error: createErr } = await admin
@@ -732,18 +738,17 @@ export async function updateAdminProduct(
   },
 ): Promise<AdminProductRecord> {
   const admin = requireAdminSupabase();
-  if (!productId) {
-    throw new AdminApiError('INVALID_INPUT', 'Product ID is required.', 400);
-  }
+  const validProductId = assertUuid(productId, 'Product ID');
 
   const { data: existing, error: fetchErr } = await admin
     .from('products')
     .select('id, name, price, compare_at_price')
-    .eq('id', productId)
+    .eq('id', validProductId)
     .maybeSingle();
 
   if (fetchErr) {
-    throw new AdminApiError('PRODUCT_LOOKUP_FAILED', fetchErr.message, 500);
+    console.error('[updateAdminProduct:lookup]', fetchErr.message);
+    throw new AdminApiError('PRODUCT_LOOKUP_FAILED', 'Unable to load product.', 500);
   }
   if (!existing) {
     throw new AdminApiError('NOT_FOUND', 'Product not found.', 404);
@@ -780,14 +785,11 @@ export async function updateAdminProduct(
   }
 
   if (input.categoryId !== undefined) {
-    if (!input.categoryId.trim()) {
-      throw new AdminApiError('INVALID_INPUT', 'Category is required.', 400);
-    }
-    patch.category_id = input.categoryId.trim();
+    patch.category_id = assertUuid(input.categoryId, 'Category ID');
   }
 
   if (input.description !== undefined) {
-    patch.description = input.description.trim();
+    patch.description = input.description.trim().slice(0, 10_000);
   }
 
   const effectivePriceCents =
@@ -836,7 +838,7 @@ export async function updateAdminProduct(
     const { error: updateErr } = await admin
       .from('products')
       .update(patch as never)
-      .eq('id', productId);
+      .eq('id', validProductId);
 
     if (updateErr) {
       if (updateErr.code === '23505') {
@@ -846,7 +848,7 @@ export async function updateAdminProduct(
           409,
         );
       }
-      throw new AdminApiError('PRODUCT_UPDATE_FAILED', updateErr.message, 400);
+      throw new AdminApiError('PRODUCT_UPDATE_FAILED', 'Unable to update product.', 400);
     }
   }
 
@@ -855,29 +857,29 @@ export async function updateAdminProduct(
     const { error: delImgErr } = await admin
       .from('product_images')
       .delete()
-      .eq('product_id', productId);
+      .eq('product_id', validProductId);
 
     if (delImgErr) {
-      throw new AdminApiError('IMAGE_SYNC_FAILED', delImgErr.message, 400);
+      throw new AdminApiError('IMAGE_SYNC_FAILED', 'Unable to sync product images.', 400);
     }
 
     if (images.length > 0) {
       const { error: insImgErr } = await admin.from('product_images').insert(
         images.map((img, idx) => ({
-          product_id: productId,
+          product_id: validProductId,
           image_url: img.url,
           alt_text: img.alt,
           display_order: idx,
         })),
       );
       if (insImgErr) {
-        throw new AdminApiError('IMAGE_SAVE_FAILED', insImgErr.message, 400);
+        throw new AdminApiError('IMAGE_SAVE_FAILED', 'Unable to save product images.', 400);
       }
     }
   }
 
   const all = await listAdminProducts();
-  const updated = all.find((p) => p.id === productId);
+  const updated = all.find((p) => p.id === validProductId);
   if (!updated) {
     throw new AdminApiError('NOT_FOUND', 'Product not found after update.', 404);
   }
@@ -900,17 +902,16 @@ export async function updateAdminInventory(
 
 export async function deleteAdminProduct(productId: string): Promise<void> {
   const admin = requireAdminSupabase();
-  if (!productId) {
-    throw new AdminApiError('INVALID_INPUT', 'Product ID is required.', 400);
-  }
+  const validProductId = assertUuid(productId, 'Product ID');
 
   const { count, error: orderCheckErr } = await admin
     .from('order_items')
     .select('id', { count: 'exact', head: true })
-    .eq('product_id', productId);
+    .eq('product_id', validProductId);
 
   if (orderCheckErr) {
-    throw new AdminApiError('PRODUCT_CHECK_FAILED', orderCheckErr.message, 500);
+    console.error('[deleteAdminProduct:check]', orderCheckErr.message);
+    throw new AdminApiError('PRODUCT_CHECK_FAILED', 'Unable to verify product order history.', 500);
   }
 
   if ((count ?? 0) > 0) {
@@ -924,7 +925,7 @@ export async function deleteAdminProduct(productId: string): Promise<void> {
   const { data, error } = await admin
     .from('products')
     .delete()
-    .eq('id', productId)
+    .eq('id', validProductId)
     .select('id')
     .maybeSingle();
 
@@ -936,7 +937,7 @@ export async function deleteAdminProduct(productId: string): Promise<void> {
         409,
       );
     }
-    throw new AdminApiError('PRODUCT_DELETE_FAILED', error.message, 400);
+    throw new AdminApiError('PRODUCT_DELETE_FAILED', 'Unable to delete product.', 400);
   }
 
   if (!data) {
@@ -1035,9 +1036,7 @@ export async function updateAdminOrderStatus(
   orderStatus: string,
 ): Promise<OrderRecord> {
   const admin = requireAdminSupabase();
-  if (!orderId) {
-    throw new AdminApiError('INVALID_INPUT', 'Order ID is required.', 400);
-  }
+  const validOrderId = assertUuid(orderId, 'Order ID');
 
   if (!ALLOWED_ORDER_STATUSES.includes(orderStatus as OrderStatus)) {
     throw new AdminApiError(
@@ -1050,14 +1049,14 @@ export async function updateAdminOrderStatus(
   const { data, error } = await admin
     .from('orders')
     .update({ order_status: orderStatus as OrderStatus })
-    .eq('id', orderId)
+    .eq('id', validOrderId)
     .select(
       'id, order_number, user_id, email, phone, shipping_name, shipping_address, shipping_city, shipping_state, shipping_postal_code, shipping_country, subtotal, delivery_fee, total_amount, payment_status, order_status, payment_method, created_at, order_items(id, product_id, product_name, quantity, unit_price, subtotal)',
     )
     .maybeSingle();
 
   if (error) {
-    throw new AdminApiError('ORDER_UPDATE_FAILED', error.message, 400);
+    throw new AdminApiError('ORDER_UPDATE_FAILED', 'Unable to update order status.', 400);
   }
   if (!data) {
     throw new AdminApiError('NOT_FOUND', 'Order not found.', 404);
@@ -1152,11 +1151,9 @@ export async function updateAdminCustomerStatus(
   actingAdminId: string,
 ): Promise<AdminCustomerRecord> {
   const admin = requireAdminSupabase();
-  if (!targetUserId) {
-    throw new AdminApiError('INVALID_INPUT', 'Customer ID is required.', 400);
-  }
+  const validTargetUserId = assertUuid(targetUserId, 'Customer ID');
 
-  if (targetUserId === actingAdminId && !isActive) {
+  if (validTargetUserId === actingAdminId && !isActive) {
     throw new AdminApiError(
       'CANNOT_DISABLE_SELF',
       'You cannot deactivate your own active administrator account.',
@@ -1167,7 +1164,7 @@ export async function updateAdminCustomerStatus(
   const { data, error } = await admin
     .from('profiles')
     .update({ is_active: Boolean(isActive) } as never)
-    .eq('id', targetUserId)
+    .eq('id', validTargetUserId)
     .select('id')
     .maybeSingle();
 
@@ -1179,7 +1176,7 @@ export async function updateAdminCustomerStatus(
         400,
       );
     }
-    throw new AdminApiError('CUSTOMER_UPDATE_FAILED', error.message, 400);
+    throw new AdminApiError('CUSTOMER_UPDATE_FAILED', 'Unable to update customer status.', 400);
   }
 
   if (!data) {
@@ -1187,7 +1184,7 @@ export async function updateAdminCustomerStatus(
   }
 
   const all = await listAdminCustomers();
-  const updated = all.find((c) => c.id === targetUserId);
+  const updated = all.find((c) => c.id === validTargetUserId);
   if (!updated) {
     throw new AdminApiError('NOT_FOUND', 'Customer profile not found.', 404);
   }
@@ -1252,9 +1249,7 @@ export async function updateAdminReviewVisibility(
   isHidden: boolean,
 ): Promise<AdminReviewRecord> {
   const admin = requireAdminSupabase();
-  if (!reviewId) {
-    throw new AdminApiError('INVALID_INPUT', 'Review ID is required.', 400);
-  }
+  const validReviewId = assertUuid(reviewId, 'Review ID');
 
   const { data, error } = await admin
     .from('reviews')
@@ -1262,7 +1257,7 @@ export async function updateAdminReviewVisibility(
       is_hidden: Boolean(isHidden),
       moderated_at: isHidden ? new Date().toISOString() : null,
     } as never)
-    .eq('id', reviewId)
+    .eq('id', validReviewId)
     .select('id')
     .maybeSingle();
 
@@ -1274,7 +1269,7 @@ export async function updateAdminReviewVisibility(
         400,
       );
     }
-    throw new AdminApiError('REVIEW_UPDATE_FAILED', error.message, 400);
+    throw new AdminApiError('REVIEW_UPDATE_FAILED', 'Unable to moderate review.', 400);
   }
 
   if (!data) {
@@ -1282,7 +1277,7 @@ export async function updateAdminReviewVisibility(
   }
 
   const all = await listAdminReviews();
-  const updated = all.find((r) => r.id === reviewId);
+  const updated = all.find((r) => r.id === validReviewId);
   if (!updated) {
     throw new AdminApiError('NOT_FOUND', 'Review not found.', 404);
   }
@@ -1291,19 +1286,17 @@ export async function updateAdminReviewVisibility(
 
 export async function deleteAdminReview(reviewId: string): Promise<void> {
   const admin = requireAdminSupabase();
-  if (!reviewId) {
-    throw new AdminApiError('INVALID_INPUT', 'Review ID is required.', 400);
-  }
+  const validReviewId = assertUuid(reviewId, 'Review ID');
 
   const { data, error } = await admin
     .from('reviews')
     .delete()
-    .eq('id', reviewId)
+    .eq('id', validReviewId)
     .select('id')
     .maybeSingle();
 
   if (error) {
-    throw new AdminApiError('REVIEW_DELETE_FAILED', error.message, 400);
+    throw new AdminApiError('REVIEW_DELETE_FAILED', 'Unable to delete review.', 400);
   }
   if (!data) {
     throw new AdminApiError('NOT_FOUND', 'Review not found.', 404);
@@ -1369,7 +1362,7 @@ export async function submitPublicContactMessage(input: {
     }
 
     if (error && !isMissingColumnOrRelationError(error)) {
-      throw new AdminApiError('CONTACT_SAVE_FAILED', error.message, 400);
+      throw new AdminApiError('CONTACT_SAVE_FAILED', 'Unable to save contact message.', 400);
     }
   }
 
@@ -1386,6 +1379,9 @@ export async function submitPublicContactMessage(input: {
     updatedAt: now,
   };
   fallbackContactMessages.unshift(record);
+  if (fallbackContactMessages.length > 500) {
+    fallbackContactMessages.length = 500;
+  }
   return { id: record.id, storage: 'memory', createdAt: now };
 }
 
@@ -1431,6 +1427,8 @@ export async function updateAdminContactMessageStatus(
   messageId: string,
   status: string,
 ): Promise<ContactMessageRecord> {
+  const validMessageId = assertUuid(messageId, 'Message ID');
+
   if (!ALLOWED_MESSAGE_STATUSES.includes(status as ContactMessageStatus)) {
     throw new AdminApiError(
       'INVALID_STATUS',
@@ -1439,7 +1437,7 @@ export async function updateAdminContactMessageStatus(
     );
   }
 
-  const memIndex = fallbackContactMessages.findIndex((m) => m.id === messageId);
+  const memIndex = fallbackContactMessages.findIndex((m) => m.id === validMessageId);
   if (memIndex !== -1) {
     fallbackContactMessages[memIndex] = {
       ...fallbackContactMessages[memIndex],
@@ -1453,12 +1451,12 @@ export async function updateAdminContactMessageStatus(
   const { data, error } = await admin
     .from('contact_messages')
     .update({ status: status as ContactMessageStatus })
-    .eq('id', messageId)
+    .eq('id', validMessageId)
     .select('*')
     .maybeSingle();
 
   if (error) {
-    throw new AdminApiError('MESSAGE_UPDATE_FAILED', error.message, 400);
+    throw new AdminApiError('MESSAGE_UPDATE_FAILED', 'Unable to update contact message.', 400);
   }
   if (!data) {
     throw new AdminApiError('NOT_FOUND', 'Contact message not found.', 404);

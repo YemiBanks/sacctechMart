@@ -105,11 +105,21 @@ export function PaymentCallbackPage() {
         attemptKey: createRetryAttemptKey(),
       });
 
-      if (init.checkoutUrl.startsWith('/')) {
+      if (init.checkoutUrl.startsWith('/') && !init.checkoutUrl.startsWith('//')) {
         navigate(init.checkoutUrl);
-      } else {
-        window.location.assign(init.checkoutUrl);
+        return;
       }
+
+      const parsed = new URL(init.checkoutUrl);
+      if (
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'checkout.paystack.com' || parsed.hostname.endsWith('.paystack.com'))
+      ) {
+        window.location.assign(parsed.toString());
+        return;
+      }
+
+      throw new Error('Payment provider returned an untrusted checkout URL.');
     } catch (err) {
       setRetryError(
         err instanceof Error ? err.message : 'Unable to start a new payment session.',

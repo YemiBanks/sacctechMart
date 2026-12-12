@@ -36,8 +36,8 @@ const CUSTOMER_EXPECTATIONS = [
   },
   {
     icon: Truck,
-    title: 'Free Standard Shipping Over $150',
-    detail: 'Orders of $150 or more qualify automatically for free standard delivery; orders under $150 ship for a flat $12 fee.',
+    title: 'Free Standard Shipping Over ₦150',
+    detail: 'Orders of ₦150 or more qualify automatically for free standard delivery; orders under ₦150 ship for a flat ₦12 fee.',
   },
   {
     icon: Wrench,

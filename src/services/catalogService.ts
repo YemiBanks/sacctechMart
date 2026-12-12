@@ -15,7 +15,7 @@ import {
 } from '../utils/reviewHelpers';
 
 function sanitizeSearchFilter(input: string): string {
-  return input.replace(/[,()%_\\]/g, ' ').trim();
+  return input.replace(/[,()%_\\*"']/g, ' ').trim().slice(0, 100);
 }
 
 function toCents(amount: number | string | null | undefined): number {

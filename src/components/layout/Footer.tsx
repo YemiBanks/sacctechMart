@@ -147,7 +147,7 @@ export function Footer() {
 
         <div className="mt-12 flex flex-col gap-3 border-t border-border pt-6 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between">
           <p>© {new Date().getFullYear()} SactechMart. All rights reserved.</p>
-          <p>Free standard shipping on orders over $150 · 30-day hardware warranty returns</p>
+          <p>Free standard shipping on orders over ₦150 · 30-day hardware warranty returns</p>
         </div>
       </div>
     </footer>

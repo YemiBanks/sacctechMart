@@ -308,7 +308,8 @@ export async function fetchAuthorizedOrder(
     const { data, error } = await query.maybeSingle();
 
     if (error) {
-      throw new PaymentVerificationError('ORDER_LOOKUP_FAILED', error.message, 500);
+      console.error('[fetchAuthorizedOrder]', error.message);
+      throw new PaymentVerificationError('ORDER_LOOKUP_FAILED', 'Unable to load order details.', 500);
     }
     if (!data) {
       throw new PaymentVerificationError('ORDER_NOT_FOUND', 'Order was not found.', 404);
@@ -371,20 +372,26 @@ export async function fetchAuthorizedOrder(
 }
 
 export async function fetchOrderInternal(orderId: string): Promise<OrderRecord | null> {
+  const cleanId = orderId.trim();
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      cleanId,
+    );
   const admin = getSupabaseAdminClient();
   if (admin) {
+    if (!isUuid) return null;
     const { data, error } = await admin
       .from('orders')
       .select(
         'id, order_number, user_id, email, phone, shipping_name, shipping_address, shipping_city, shipping_state, shipping_postal_code, shipping_country, subtotal, delivery_fee, total_amount, payment_status, order_status, payment_method, guest_token_hash, created_at, order_items(id, product_id, product_name, quantity, unit_price, subtotal)',
       )
-      .eq('id', orderId)
+      .eq('id', cleanId)
       .maybeSingle();
     if (error || !data) return null;
     return mapSupabaseOrderWithItems(data as unknown as SupabaseOrderWithItems);
   }
 
-  const entry = fallbackOrders.get(orderId);
+  const entry = fallbackOrders.get(cleanId);
   return entry ? { ...entry.order, guestAccessToken: undefined } : null;
 }
 
@@ -592,9 +599,10 @@ export async function finalizeVerifiedPayment(params: {
         .eq('id', order.id);
 
       if (orderUpdateError) {
+        console.error('[finalizeVerifiedPayment]', orderUpdateError.message);
         throw new PaymentVerificationError(
           'ORDER_UPDATE_FAILED',
-          orderUpdateError.message,
+          'Unable to persist payment status update.',
           500,
         );
       }

@@ -703,7 +703,8 @@ async function fetchAuthorizedOrder(orderIdOrNumber, caller) {
     query = isUuid ? query.eq("id", cleanId) : query.eq("order_number", cleanId);
     const { data, error } = await query.maybeSingle();
     if (error) {
-      throw new PaymentVerificationError("ORDER_LOOKUP_FAILED", error.message, 500);
+      console.error("[fetchAuthorizedOrder]", error.message);
+      throw new PaymentVerificationError("ORDER_LOOKUP_FAILED", "Unable to load order details.", 500);
     }
     if (!data) {
       throw new PaymentVerificationError("ORDER_NOT_FOUND", "Order was not found.", 404);
@@ -750,15 +751,20 @@ async function fetchAuthorizedOrder(orderIdOrNumber, caller) {
   return { ...found.order, guestAccessToken: void 0 };
 }
 async function fetchOrderInternal(orderId) {
+  const cleanId = orderId.trim();
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    cleanId
+  );
   const admin = getSupabaseAdminClient();
   if (admin) {
+    if (!isUuid) return null;
     const { data, error } = await admin.from("orders").select(
       "id, order_number, user_id, email, phone, shipping_name, shipping_address, shipping_city, shipping_state, shipping_postal_code, shipping_country, subtotal, delivery_fee, total_amount, payment_status, order_status, payment_method, guest_token_hash, created_at, order_items(id, product_id, product_name, quantity, unit_price, subtotal)"
-    ).eq("id", orderId).maybeSingle();
+    ).eq("id", cleanId).maybeSingle();
     if (error || !data) return null;
     return mapSupabaseOrderWithItems(data);
   }
-  const entry = fallbackOrders.get(orderId);
+  const entry = fallbackOrders.get(cleanId);
   return entry ? { ...entry.order, guestAccessToken: void 0 } : null;
 }
 function mapSupabaseTxRow(row) {
@@ -886,9 +892,10 @@ async function finalizeVerifiedPayment(params) {
         order_status: checked.order.status
       }).eq("id", order.id);
       if (orderUpdateError) {
+        console.error("[finalizeVerifiedPayment]", orderUpdateError.message);
         throw new PaymentVerificationError(
           "ORDER_UPDATE_FAILED",
-          orderUpdateError.message,
+          "Unable to persist payment status update.",
           500
         );
       }
@@ -1034,7 +1041,7 @@ var PaystackPaymentProvider = class {
       orderId: meta.order_id || input.orderId,
       reference: data.reference || reference,
       amountCents: Number.isFinite(amountSubunit) ? amountSubunit : 0,
-      currency: String(data.currency || "USD").toUpperCase(),
+      currency: String(data.currency || "").trim().toUpperCase(),
       providerSessionId: input.providerSessionId ?? null,
       providerPaymentIntentId: data.id !== void 0 ? String(data.id) : null,
       failureReason
@@ -1078,7 +1085,7 @@ var PaystackPaymentProvider = class {
       orderId,
       reference: data.reference,
       amountCents: Number.isFinite(amountSubunit) ? amountSubunit : 0,
-      currency: String(data.currency || "USD").toUpperCase(),
+      currency: String(data.currency || "").trim().toUpperCase(),
       providerSessionId: null,
       providerPaymentIntentId: data.id !== void 0 ? String(data.id) : null,
       failureReason: mapped.failureReason
@@ -1188,7 +1195,7 @@ var sandboxProviderInstance = new SandboxPaymentProvider();
 // server/payments/providerRegistry.ts
 var paystackProviderInstance = new PaystackPaymentProvider();
 function getActivePaymentCurrency() {
-  return (process.env.PAYSTACK_CURRENCY?.trim() || process.env.PAYMENT_CURRENCY?.trim() || "USD").toUpperCase();
+  return (process.env.PAYSTACK_CURRENCY?.trim() || process.env.PAYMENT_CURRENCY?.trim() || "NGN").toUpperCase();
 }
 function getActivePaymentProvider() {
   const configured = (process.env.PAYMENT_PROVIDER?.trim() || "").toLowerCase();
@@ -1260,6 +1267,14 @@ function isMissingColumnOrRelationError(error) {
   const msg = (error.message || "").toLowerCase();
   return code === "PGRST205" || code === "PGRST204" || code === "42P01" || code === "42703" || msg.includes("schema cache") || msg.includes("does not exist") || msg.includes("could not find the");
 }
+var UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function assertUuid(value, label = "Record ID") {
+  const clean = typeof value === "string" ? value.trim() : "";
+  if (!UUID_REGEX.test(clean)) {
+    throw new AdminApiError("INVALID_INPUT", `${label} is invalid.`, 400);
+  }
+  return clean;
+}
 function isValidSlug(slug) {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug);
 }
@@ -1280,7 +1295,7 @@ function isSafeAssetOrHttpUrl(url) {
 function normalizeImages(images, fallbackAlt) {
   if (!Array.isArray(images)) return [];
   const cleaned = [];
-  for (let i = 0; i < images.length; i += 1) {
+  for (let i = 0; i < Math.min(images.length, 10); i += 1) {
     const item = images[i];
     if (!item || typeof item !== "object") continue;
     const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
@@ -1459,9 +1474,7 @@ async function createAdminCategory(input) {
 }
 async function updateAdminCategory(categoryId, input) {
   const admin = requireAdminSupabase();
-  if (!categoryId) {
-    throw new AdminApiError("INVALID_INPUT", "Category ID is required.", 400);
-  }
+  const validCategoryId = assertUuid(categoryId, "Category ID");
   const patch = {};
   if (input.name !== void 0) {
     const name = input.name.trim();
@@ -1498,7 +1511,7 @@ async function updateAdminCategory(categoryId, input) {
   if (input.isActive !== void 0) {
     patch.is_active = Boolean(input.isActive);
   }
-  const { data, error } = await admin.from("categories").update(patch).eq("id", categoryId).select("*").maybeSingle();
+  const { data, error } = await admin.from("categories").update(patch).eq("id", validCategoryId).select("*").maybeSingle();
   if (error) {
     if (isMissingColumnOrRelationError(error) && "is_active" in patch) {
       throw new AdminApiError(
@@ -1515,7 +1528,7 @@ async function updateAdminCategory(categoryId, input) {
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Category not found.", 404);
   }
-  const { count } = await admin.from("products").select("id", { count: "exact", head: true }).eq("category_id", categoryId);
+  const { count } = await admin.from("products").select("id", { count: "exact", head: true }).eq("category_id", validCategoryId);
   return {
     id: data.id,
     name: data.name,
@@ -1530,12 +1543,11 @@ async function updateAdminCategory(categoryId, input) {
 }
 async function deleteAdminCategory(categoryId) {
   const admin = requireAdminSupabase();
-  if (!categoryId) {
-    throw new AdminApiError("INVALID_INPUT", "Category ID is required.", 400);
-  }
-  const { count, error: countErr } = await admin.from("products").select("id", { count: "exact", head: true }).eq("category_id", categoryId);
+  const validCategoryId = assertUuid(categoryId, "Category ID");
+  const { count, error: countErr } = await admin.from("products").select("id", { count: "exact", head: true }).eq("category_id", validCategoryId);
   if (countErr) {
-    throw new AdminApiError("CATEGORY_CHECK_FAILED", countErr.message, 500);
+    console.error("[deleteAdminCategory:count]", countErr.message);
+    throw new AdminApiError("CATEGORY_CHECK_FAILED", "Unable to verify category usage.", 500);
   }
   if ((count ?? 0) > 0) {
     throw new AdminApiError(
@@ -1544,7 +1556,7 @@ async function deleteAdminCategory(categoryId) {
       409
     );
   }
-  const { data, error } = await admin.from("categories").delete().eq("id", categoryId).select("id").maybeSingle();
+  const { data, error } = await admin.from("categories").delete().eq("id", validCategoryId).select("id").maybeSingle();
   if (error) {
     if (error.code === "23503") {
       throw new AdminApiError(
@@ -1628,10 +1640,7 @@ async function createAdminProduct(input) {
   if (sku.length < 2 || sku.length > 64) {
     throw new AdminApiError("INVALID_INPUT", "SKU must be between 2 and 64 characters.", 400);
   }
-  const categoryId = typeof input.categoryId === "string" ? input.categoryId.trim() : "";
-  if (!categoryId) {
-    throw new AdminApiError("INVALID_INPUT", "A valid product category is required.", 400);
-  }
+  const categoryId = assertUuid(input.categoryId, "Category ID");
   const priceCents = Number(input.priceCents);
   if (!Number.isFinite(priceCents) || priceCents < 0) {
     throw new AdminApiError("INVALID_PRICE", "Price must be 0 or greater.", 400);
@@ -1654,7 +1663,7 @@ async function createAdminProduct(input) {
       400
     );
   }
-  const description = typeof input.description === "string" ? input.description.trim() : "";
+  const description = typeof input.description === "string" ? input.description.trim().slice(0, 1e4) : "";
   const images = normalizeImages(input.images, name);
   const { data: created, error: createErr } = await admin.from("products").insert({
     category_id: categoryId,
@@ -1703,12 +1712,11 @@ async function createAdminProduct(input) {
 }
 async function updateAdminProduct(productId, input) {
   const admin = requireAdminSupabase();
-  if (!productId) {
-    throw new AdminApiError("INVALID_INPUT", "Product ID is required.", 400);
-  }
-  const { data: existing, error: fetchErr } = await admin.from("products").select("id, name, price, compare_at_price").eq("id", productId).maybeSingle();
+  const validProductId = assertUuid(productId, "Product ID");
+  const { data: existing, error: fetchErr } = await admin.from("products").select("id, name, price, compare_at_price").eq("id", validProductId).maybeSingle();
   if (fetchErr) {
-    throw new AdminApiError("PRODUCT_LOOKUP_FAILED", fetchErr.message, 500);
+    console.error("[updateAdminProduct:lookup]", fetchErr.message);
+    throw new AdminApiError("PRODUCT_LOOKUP_FAILED", "Unable to load product.", 500);
   }
   if (!existing) {
     throw new AdminApiError("NOT_FOUND", "Product not found.", 404);
@@ -1740,13 +1748,10 @@ async function updateAdminProduct(productId, input) {
     patch.sku = sku;
   }
   if (input.categoryId !== void 0) {
-    if (!input.categoryId.trim()) {
-      throw new AdminApiError("INVALID_INPUT", "Category is required.", 400);
-    }
-    patch.category_id = input.categoryId.trim();
+    patch.category_id = assertUuid(input.categoryId, "Category ID");
   }
   if (input.description !== void 0) {
-    patch.description = input.description.trim();
+    patch.description = input.description.trim().slice(0, 1e4);
   }
   const effectivePriceCents = input.priceCents !== void 0 ? Number(input.priceCents) : toCents2(existing.price);
   if (input.priceCents !== void 0) {
@@ -1785,7 +1790,7 @@ async function updateAdminProduct(productId, input) {
     patch.is_active = Boolean(input.isActive);
   }
   if (Object.keys(patch).length > 0) {
-    const { error: updateErr } = await admin.from("products").update(patch).eq("id", productId);
+    const { error: updateErr } = await admin.from("products").update(patch).eq("id", validProductId);
     if (updateErr) {
       if (updateErr.code === "23505") {
         throw new AdminApiError(
@@ -1794,31 +1799,31 @@ async function updateAdminProduct(productId, input) {
           409
         );
       }
-      throw new AdminApiError("PRODUCT_UPDATE_FAILED", updateErr.message, 400);
+      throw new AdminApiError("PRODUCT_UPDATE_FAILED", "Unable to update product.", 400);
     }
   }
   if (input.images !== void 0) {
     const images = normalizeImages(input.images, nextName);
-    const { error: delImgErr } = await admin.from("product_images").delete().eq("product_id", productId);
+    const { error: delImgErr } = await admin.from("product_images").delete().eq("product_id", validProductId);
     if (delImgErr) {
-      throw new AdminApiError("IMAGE_SYNC_FAILED", delImgErr.message, 400);
+      throw new AdminApiError("IMAGE_SYNC_FAILED", "Unable to sync product images.", 400);
     }
     if (images.length > 0) {
       const { error: insImgErr } = await admin.from("product_images").insert(
         images.map((img, idx) => ({
-          product_id: productId,
+          product_id: validProductId,
           image_url: img.url,
           alt_text: img.alt,
           display_order: idx
         }))
       );
       if (insImgErr) {
-        throw new AdminApiError("IMAGE_SAVE_FAILED", insImgErr.message, 400);
+        throw new AdminApiError("IMAGE_SAVE_FAILED", "Unable to save product images.", 400);
       }
     }
   }
   const all = await listAdminProducts();
-  const updated = all.find((p) => p.id === productId);
+  const updated = all.find((p) => p.id === validProductId);
   if (!updated) {
     throw new AdminApiError("NOT_FOUND", "Product not found after update.", 404);
   }
@@ -1836,12 +1841,11 @@ async function updateAdminInventory(productId, stockQuantity) {
 }
 async function deleteAdminProduct(productId) {
   const admin = requireAdminSupabase();
-  if (!productId) {
-    throw new AdminApiError("INVALID_INPUT", "Product ID is required.", 400);
-  }
-  const { count, error: orderCheckErr } = await admin.from("order_items").select("id", { count: "exact", head: true }).eq("product_id", productId);
+  const validProductId = assertUuid(productId, "Product ID");
+  const { count, error: orderCheckErr } = await admin.from("order_items").select("id", { count: "exact", head: true }).eq("product_id", validProductId);
   if (orderCheckErr) {
-    throw new AdminApiError("PRODUCT_CHECK_FAILED", orderCheckErr.message, 500);
+    console.error("[deleteAdminProduct:check]", orderCheckErr.message);
+    throw new AdminApiError("PRODUCT_CHECK_FAILED", "Unable to verify product order history.", 500);
   }
   if ((count ?? 0) > 0) {
     throw new AdminApiError(
@@ -1850,7 +1854,7 @@ async function deleteAdminProduct(productId) {
       409
     );
   }
-  const { data, error } = await admin.from("products").delete().eq("id", productId).select("id").maybeSingle();
+  const { data, error } = await admin.from("products").delete().eq("id", validProductId).select("id").maybeSingle();
   if (error) {
     if (error.code === "23503") {
       throw new AdminApiError(
@@ -1859,7 +1863,7 @@ async function deleteAdminProduct(productId) {
         409
       );
     }
-    throw new AdminApiError("PRODUCT_DELETE_FAILED", error.message, 400);
+    throw new AdminApiError("PRODUCT_DELETE_FAILED", "Unable to delete product.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Product not found.", 404);
@@ -1912,9 +1916,7 @@ async function listAdminOrders() {
 }
 async function updateAdminOrderStatus(orderId, orderStatus) {
   const admin = requireAdminSupabase();
-  if (!orderId) {
-    throw new AdminApiError("INVALID_INPUT", "Order ID is required.", 400);
-  }
+  const validOrderId = assertUuid(orderId, "Order ID");
   if (!ALLOWED_ORDER_STATUSES.includes(orderStatus)) {
     throw new AdminApiError(
       "INVALID_ORDER_STATUS",
@@ -1922,11 +1924,11 @@ async function updateAdminOrderStatus(orderId, orderStatus) {
       400
     );
   }
-  const { data, error } = await admin.from("orders").update({ order_status: orderStatus }).eq("id", orderId).select(
+  const { data, error } = await admin.from("orders").update({ order_status: orderStatus }).eq("id", validOrderId).select(
     "id, order_number, user_id, email, phone, shipping_name, shipping_address, shipping_city, shipping_state, shipping_postal_code, shipping_country, subtotal, delivery_fee, total_amount, payment_status, order_status, payment_method, created_at, order_items(id, product_id, product_name, quantity, unit_price, subtotal)"
   ).maybeSingle();
   if (error) {
-    throw new AdminApiError("ORDER_UPDATE_FAILED", error.message, 400);
+    throw new AdminApiError("ORDER_UPDATE_FAILED", "Unable to update order status.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Order not found.", 404);
@@ -1987,17 +1989,15 @@ async function listAdminCustomers() {
 }
 async function updateAdminCustomerStatus(targetUserId, isActive, actingAdminId) {
   const admin = requireAdminSupabase();
-  if (!targetUserId) {
-    throw new AdminApiError("INVALID_INPUT", "Customer ID is required.", 400);
-  }
-  if (targetUserId === actingAdminId && !isActive) {
+  const validTargetUserId = assertUuid(targetUserId, "Customer ID");
+  if (validTargetUserId === actingAdminId && !isActive) {
     throw new AdminApiError(
       "CANNOT_DISABLE_SELF",
       "You cannot deactivate your own active administrator account.",
       400
     );
   }
-  const { data, error } = await admin.from("profiles").update({ is_active: Boolean(isActive) }).eq("id", targetUserId).select("id").maybeSingle();
+  const { data, error } = await admin.from("profiles").update({ is_active: Boolean(isActive) }).eq("id", validTargetUserId).select("id").maybeSingle();
   if (error) {
     if (isMissingColumnOrRelationError(error)) {
       throw new AdminApiError(
@@ -2006,13 +2006,13 @@ async function updateAdminCustomerStatus(targetUserId, isActive, actingAdminId) 
         400
       );
     }
-    throw new AdminApiError("CUSTOMER_UPDATE_FAILED", error.message, 400);
+    throw new AdminApiError("CUSTOMER_UPDATE_FAILED", "Unable to update customer status.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Customer profile not found.", 404);
   }
   const all = await listAdminCustomers();
-  const updated = all.find((c) => c.id === targetUserId);
+  const updated = all.find((c) => c.id === validTargetUserId);
   if (!updated) {
     throw new AdminApiError("NOT_FOUND", "Customer profile not found.", 404);
   }
@@ -2062,13 +2062,11 @@ async function listAdminReviews() {
 }
 async function updateAdminReviewVisibility(reviewId, isHidden) {
   const admin = requireAdminSupabase();
-  if (!reviewId) {
-    throw new AdminApiError("INVALID_INPUT", "Review ID is required.", 400);
-  }
+  const validReviewId = assertUuid(reviewId, "Review ID");
   const { data, error } = await admin.from("reviews").update({
     is_hidden: Boolean(isHidden),
     moderated_at: isHidden ? (/* @__PURE__ */ new Date()).toISOString() : null
-  }).eq("id", reviewId).select("id").maybeSingle();
+  }).eq("id", validReviewId).select("id").maybeSingle();
   if (error) {
     if (isMissingColumnOrRelationError(error)) {
       throw new AdminApiError(
@@ -2077,13 +2075,13 @@ async function updateAdminReviewVisibility(reviewId, isHidden) {
         400
       );
     }
-    throw new AdminApiError("REVIEW_UPDATE_FAILED", error.message, 400);
+    throw new AdminApiError("REVIEW_UPDATE_FAILED", "Unable to moderate review.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Review not found.", 404);
   }
   const all = await listAdminReviews();
-  const updated = all.find((r) => r.id === reviewId);
+  const updated = all.find((r) => r.id === validReviewId);
   if (!updated) {
     throw new AdminApiError("NOT_FOUND", "Review not found.", 404);
   }
@@ -2091,12 +2089,10 @@ async function updateAdminReviewVisibility(reviewId, isHidden) {
 }
 async function deleteAdminReview(reviewId) {
   const admin = requireAdminSupabase();
-  if (!reviewId) {
-    throw new AdminApiError("INVALID_INPUT", "Review ID is required.", 400);
-  }
-  const { data, error } = await admin.from("reviews").delete().eq("id", reviewId).select("id").maybeSingle();
+  const validReviewId = assertUuid(reviewId, "Review ID");
+  const { data, error } = await admin.from("reviews").delete().eq("id", validReviewId).select("id").maybeSingle();
   if (error) {
-    throw new AdminApiError("REVIEW_DELETE_FAILED", error.message, 400);
+    throw new AdminApiError("REVIEW_DELETE_FAILED", "Unable to delete review.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Review not found.", 404);
@@ -2142,7 +2138,7 @@ async function submitPublicContactMessage(input) {
       };
     }
     if (error && !isMissingColumnOrRelationError(error)) {
-      throw new AdminApiError("CONTACT_SAVE_FAILED", error.message, 400);
+      throw new AdminApiError("CONTACT_SAVE_FAILED", "Unable to save contact message.", 400);
     }
   }
   const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -2158,6 +2154,9 @@ async function submitPublicContactMessage(input) {
     updatedAt: now
   };
   fallbackContactMessages.unshift(record);
+  if (fallbackContactMessages.length > 500) {
+    fallbackContactMessages.length = 500;
+  }
   return { id: record.id, storage: "memory", createdAt: now };
 }
 async function listAdminContactMessages() {
@@ -2189,6 +2188,7 @@ async function listAdminContactMessages() {
   };
 }
 async function updateAdminContactMessageStatus(messageId, status) {
+  const validMessageId = assertUuid(messageId, "Message ID");
   if (!ALLOWED_MESSAGE_STATUSES.includes(status)) {
     throw new AdminApiError(
       "INVALID_STATUS",
@@ -2196,7 +2196,7 @@ async function updateAdminContactMessageStatus(messageId, status) {
       400
     );
   }
-  const memIndex = fallbackContactMessages.findIndex((m) => m.id === messageId);
+  const memIndex = fallbackContactMessages.findIndex((m) => m.id === validMessageId);
   if (memIndex !== -1) {
     fallbackContactMessages[memIndex] = {
       ...fallbackContactMessages[memIndex],
@@ -2206,9 +2206,9 @@ async function updateAdminContactMessageStatus(messageId, status) {
     return fallbackContactMessages[memIndex];
   }
   const admin = requireAdminSupabase();
-  const { data, error } = await admin.from("contact_messages").update({ status }).eq("id", messageId).select("*").maybeSingle();
+  const { data, error } = await admin.from("contact_messages").update({ status }).eq("id", validMessageId).select("*").maybeSingle();
   if (error) {
-    throw new AdminApiError("MESSAGE_UPDATE_FAILED", error.message, 400);
+    throw new AdminApiError("MESSAGE_UPDATE_FAILED", "Unable to update contact message.", 400);
   }
   if (!data) {
     throw new AdminApiError("NOT_FOUND", "Contact message not found.", 404);
@@ -2328,15 +2328,78 @@ async function getAdminOverviewData() {
 }
 
 // server/app.ts
+var VALID_HOST_REGEX = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
 function resolveAppOrigin(req) {
+  const configuredAppUrl = process.env.APP_URL?.trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
   const protoHeader = req.headers["x-forwarded-proto"];
+  const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader?.split(",")[0]?.trim() || req.protocol || "http";
+  const proto = rawProto === "https" ? "https" : "http";
   const hostHeader = req.headers["x-forwarded-host"] || req.headers.host;
-  const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader?.split(",")[0]?.trim() || req.protocol || "http";
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || "localhost:3000";
-  return `${proto}://${host}`;
+  const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || "").split(",")[0].trim();
+  if (rawHost && VALID_HOST_REGEX.test(rawHost) && !rawHost.includes("..")) {
+    return `${proto}://${rawHost}`;
+  }
+  const vercelUrl = process.env.VERCEL_URL?.trim();
+  if (vercelUrl && VALID_HOST_REGEX.test(vercelUrl)) {
+    return `https://${vercelUrl}`;
+  }
+  return "http://localhost:3000";
+}
+var MAX_RATE_LIMIT_BUCKETS = 5e3;
+function createRateLimiter(options) {
+  const buckets = /* @__PURE__ */ new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const ip = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 128);
+    const key = `${options.name}:${ip}`;
+    if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+      for (const [k, b] of buckets.entries()) {
+        if (b.resetAt <= now) {
+          buckets.delete(k);
+        }
+      }
+      if (buckets.size > MAX_RATE_LIMIT_BUCKETS) {
+        buckets.clear();
+      }
+    }
+    const current = buckets.get(key);
+    if (!current || current.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+    if (current.count >= options.maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1e3));
+      res.setHeader("Retry-After", String(retryAfterSec));
+      res.status(429).json({
+        error: "Too many requests. Please wait a moment and try again.",
+        code: "RATE_LIMITED"
+      });
+      return;
+    }
+    current.count += 1;
+    next();
+  };
 }
 function handleApiError(res, err, fallbackMessage) {
   if (err instanceof AdminApiError) {
+    if (err.httpStatus >= 500) {
+      console.error(`[AdminApiError:${err.code}]`, err.message);
+      res.status(err.httpStatus).json({
+        error: fallbackMessage,
+        code: err.code
+      });
+      return;
+    }
     res.status(err.httpStatus).json({
       error: err.message,
       code: err.code
@@ -2344,13 +2407,21 @@ function handleApiError(res, err, fallbackMessage) {
     return;
   }
   if (err instanceof PaymentVerificationError) {
+    if (err.httpStatus >= 500) {
+      console.error(`[PaymentVerificationError:${err.code}]`, err.message);
+      res.status(err.httpStatus).json({
+        error: fallbackMessage,
+        code: err.code
+      });
+      return;
+    }
     res.status(err.httpStatus).json({
       error: err.message,
       code: err.code
     });
     return;
   }
-  const rawMessage = err instanceof Error ? err.message : fallbackMessage;
+  const rawMessage = err instanceof Error ? err.message : "";
   if (rawMessage.startsWith("INVALID_REFERENCE:")) {
     res.status(404).json({
       error: rawMessage.replace("INVALID_REFERENCE:", "").trim(),
@@ -2362,13 +2433,44 @@ function handleApiError(res, err, fallbackMessage) {
     res.status(400).json({ error: rawMessage, code: "ORDER_VALIDATION_ERROR" });
     return;
   }
-  res.status(500).json({ error: rawMessage || fallbackMessage, code: "INTERNAL_ERROR" });
+  console.error("[UnhandledApiError]", err);
+  res.status(500).json({ error: fallbackMessage, code: "INTERNAL_ERROR" });
 }
 function createApiApp() {
   const app2 = express();
+  app2.disable("x-powered-by");
+  app2.set("trust proxy", 1);
+  const contactLimiter = createRateLimiter({ name: "contact", windowMs: 6e4, maxRequests: 5 });
+  const paymentMutationLimiter = createRateLimiter({
+    name: "payment-mutation",
+    windowMs: 6e4,
+    maxRequests: 30
+  });
+  const orderReadLimiter = createRateLimiter({
+    name: "order-read",
+    windowMs: 6e4,
+    maxRequests: 60
+  });
+  const adminLimiter = createRateLimiter({ name: "admin", windowMs: 6e4, maxRequests: 120 });
+  const webhookLimiter = createRateLimiter({
+    name: "webhook",
+    windowMs: 6e4,
+    maxRequests: 120
+  });
+  app2.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (req.path.startsWith("/api/admin") || req.path.startsWith("/api/orders") || req.path.startsWith("/api/payments")) {
+      res.setHeader("Cache-Control", "no-store");
+    }
+    next();
+  });
   app2.post(
     "/api/payments/webhook/paystack",
-    express.raw({ type: "application/json" }),
+    webhookLimiter,
+    express.raw({ type: "application/json", limit: "256kb" }),
     async (req, res) => {
       try {
         const paystackProvider = getProviderByName("paystack");
@@ -2405,8 +2507,8 @@ function createApiApp() {
           orderStatus: applied.order.status
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Invalid Paystack webhook signature.";
-        res.status(400).json({ error: msg });
+        console.error("[PaystackWebhookError]", err);
+        res.status(400).json({ error: "Invalid Paystack webhook request." });
       }
     }
   );
@@ -2419,7 +2521,7 @@ function createApiApp() {
       stockByProductId: getFallbackCatalogStockSnapshot()
     });
   });
-  app2.post("/api/orders", async (req, res) => {
+  app2.post("/api/orders", paymentMutationLimiter, async (req, res) => {
     try {
       if (isSupabaseServerConfigured()) {
         res.status(400).json({
@@ -2440,7 +2542,7 @@ function createApiApp() {
       handleApiError(res, err, "Failed to create order.");
     }
   });
-  app2.get("/api/orders", async (req, res) => {
+  app2.get("/api/orders", orderReadLimiter, async (req, res) => {
     try {
       if (isSupabaseServerConfigured()) {
         res.status(400).json({
@@ -2458,7 +2560,7 @@ function createApiApp() {
       handleApiError(res, err, "Failed to list orders.");
     }
   });
-  app2.get("/api/orders/:orderId", async (req, res) => {
+  app2.get("/api/orders/:orderId", orderReadLimiter, async (req, res) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const order = await fetchAuthorizedOrder(req.params.orderId, caller);
@@ -2467,7 +2569,7 @@ function createApiApp() {
       handleApiError(res, err, "Unable to load order details.");
     }
   });
-  app2.post("/api/payments/initialize", async (req, res) => {
+  app2.post("/api/payments/initialize", paymentMutationLimiter, async (req, res) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
@@ -2551,7 +2653,7 @@ function createApiApp() {
       handleApiError(res, err, "Failed to initialize payment session.");
     }
   });
-  app2.post("/api/payments/verify", async (req, res) => {
+  app2.post("/api/payments/verify", paymentMutationLimiter, async (req, res) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
@@ -2604,8 +2706,16 @@ function createApiApp() {
       handleApiError(res, err, "Unable to verify payment status.");
     }
   });
-  app2.get("/api/payments/sandbox/session", async (req, res) => {
+  app2.get("/api/payments/sandbox/session", orderReadLimiter, async (req, res) => {
     try {
+      const cfg = getPaymentPublicConfig();
+      if (cfg.provider !== "sandbox" || cfg.mode === "live") {
+        throw new PaymentVerificationError(
+          "SANDBOX_DISABLED",
+          "Sandbox payment endpoints are disabled while Paystack is active.",
+          403
+        );
+      }
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.query.orderId === "string" ? req.query.orderId.trim() : "";
       const reference = typeof req.query.reference === "string" ? req.query.reference.trim() : "";
@@ -2639,8 +2749,16 @@ function createApiApp() {
       handleApiError(res, err, "Unable to load sandbox payment session.");
     }
   });
-  app2.post("/api/payments/sandbox/complete", async (req, res) => {
+  app2.post("/api/payments/sandbox/complete", paymentMutationLimiter, async (req, res) => {
     try {
+      const cfg = getPaymentPublicConfig();
+      if (cfg.provider !== "sandbox" || cfg.mode === "live") {
+        throw new PaymentVerificationError(
+          "SANDBOX_DISABLED",
+          "Sandbox payment endpoints are disabled while Paystack is active.",
+          403
+        );
+      }
       const caller = await extractCallerIdentity(req.headers);
       const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
       const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
@@ -2675,7 +2793,7 @@ function createApiApp() {
       handleApiError(res, err, "Failed to process sandbox payment action.");
     }
   });
-  app2.post("/api/contact", async (req, res) => {
+  app2.post("/api/contact", contactLimiter, async (req, res) => {
     try {
       const caller = await extractCallerIdentity(req.headers);
       const result = await submitPublicContactMessage({
@@ -2690,6 +2808,7 @@ function createApiApp() {
       handleApiError(res, err, "Unable to send your message right now.");
     }
   });
+  app2.use("/api/admin", adminLimiter);
   app2.get("/api/admin/overview", async (req, res) => {
     try {
       await requireAdminCaller(req.headers);
@@ -2876,9 +2995,9 @@ function createApiApp() {
       supabaseConfigured: isSupabaseServerConfigured()
     });
   });
-  app2.use("/api", (req, res) => {
+  app2.use("/api", (_req, res) => {
     res.status(404).json({
-      error: `API route not found: ${req.method} ${req.originalUrl}`,
+      error: "API route not found.",
       code: "ROUTE_NOT_FOUND"
     });
   });

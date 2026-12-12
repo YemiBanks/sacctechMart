@@ -23,9 +23,9 @@ const PAGE_SIZE = 6;
 
 const PRICE_PRESETS = [
   { id: 'all', label: 'All prices', min: '', max: '' },
-  { id: 'under-100', label: 'Under $100', min: '', max: '100' },
-  { id: '100-200', label: '$100 – $200', min: '100', max: '200' },
-  { id: 'over-200', label: '$200+', min: '200', max: '' },
+  { id: 'under-100', label: 'Under ₦100', min: '', max: '100' },
+  { id: '100-200', label: '₦100 – ₦200', min: '100', max: '200' },
+  { id: 'over-200', label: '₦200+', min: '200', max: '' },
 ];
 
 export function ShopPage() {
@@ -248,7 +248,7 @@ export function ShopPage() {
         <div className="mt-3 grid grid-cols-2 gap-2">
           <div>
             <label htmlFor="filter-min-price" className="block text-xs text-ink-muted">
-              Min ($)
+              Min (₦)
             </label>
             <input
               id="filter-min-price"
@@ -266,7 +266,7 @@ export function ShopPage() {
           </div>
           <div>
             <label htmlFor="filter-max-price" className="block text-xs text-ink-muted">
-              Max ($)
+              Max (₦)
             </label>
             <input
               id="filter-max-price"

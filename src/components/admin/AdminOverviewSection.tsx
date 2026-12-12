@@ -189,7 +189,7 @@ export function AdminOverviewSection({
               return (
                 <div key={day.date} className="group flex flex-1 flex-col items-center gap-2 h-full justify-end">
                   <div className="text-[11px] font-mono text-ink-muted tabular-nums opacity-0 group-hover:opacity-100 transition-opacity">
-                    {day.orderCount > 0 ? formatCurrencyCents(day.salesCents) : '$0'}
+                    {day.orderCount > 0 ? formatCurrencyCents(day.salesCents) : formatCurrencyCents(0)}
                   </div>
                   <div
                     className={`w-full max-w-[44px] rounded-t-md transition-colors ${

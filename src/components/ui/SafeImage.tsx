@@ -10,6 +10,21 @@ interface SafeImageProps {
   decoding?: 'async' | 'sync' | 'auto';
 }
 
+function isSafeImageSrc(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function SafeImage({
   src,
   alt,
@@ -24,7 +39,9 @@ export function SafeImage({
     setHasError(false);
   }, [src]);
 
-  if (hasError || !src) {
+  const safeSrc = isSafeImageSrc(src) ? src.trim() : '';
+
+  if (hasError || !safeSrc) {
     return (
       <div
         role="img"
@@ -43,7 +60,7 @@ export function SafeImage({
 
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading={loading}
       decoding={decoding}
