@@ -1,8 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createApiApp } from '../server/app';
+import { createApiApp } from './app';
 
-// Disable Vercel's default body parser so express.raw() (Paystack webhook)
-// and express.json() inside createApiApp() work identically to standalone Express.
 export const config = {
   api: {
     bodyParser: false,
