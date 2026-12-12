@@ -689,5 +689,19 @@ export function createApiApp(): Express {
     }
   });
 
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      supabaseConfigured: isSupabaseServerConfigured(),
+    });
+  });
+
+  app.use('/api', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API route not found: ${req.method} ${req.originalUrl}`,
+      code: 'ROUTE_NOT_FOUND',
+    });
+  });
+
   return app;
 }
